@@ -1,9 +1,10 @@
-# Local Services
+# Local Services DMS Plugin
+
+![DMS Local Services Preview](./preview.webp)
 
 A DankMaterialShell plugin that passively discovers locally listening TCP services (ports 1000-9999) and surfaces them in your DankBar. Development servers appear automatically with their site favicon; anything else is one pin away.
 
 No wrappers, no environment variables, no changed launch commands. Servers are found as you launch them.
-
 ![DMS](https://img.shields.io/badge/DMS-%3E%3D1.5-blue) ![Compositor](https://img.shields.io/badge/compositor-niri%20%7C%20hyprland-purple)
 
 ## Features
