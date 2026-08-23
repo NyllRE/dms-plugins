@@ -1,0 +1,11 @@
+# DMS runtime artifacts (never commit local state)
+*.img
+favicons/
+
+# Editor
+.idea/
+.vscode/
+*.kate-swp
+
+# OS
+.DS_Store
