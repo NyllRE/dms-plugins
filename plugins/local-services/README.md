@@ -32,7 +32,11 @@ For each active service the plugin probes, in order:
 1. Served HTML `<link rel="icon">`
 2. `/favicon.ico` and `/apple-touch-icon.png`
 
-Icons are normalized (ICO containers are unwrapped or converted so no white canvas shows), cached per-server under the plugin state directory, and automatically re-fetched when a different process takes over a port.
+Icons are normalized (ICO containers are unwrapped or converted so no white canvas shows), cached per-server under the plugin state directory, and automatically re-fetched when a different process takes over a port. Failed probes retry after a 60s backoff, so a dev server that was still compiling on first contact picks up its icon automatically.
+
+### Dev-origin logos
+
+In the popup, DEV services show the logo of the terminal or editor they were launched from (Zed, VS Code, Ghostty, kitty, Alacritty, WezTerm, foot, Konsole, and more). Detection walks the process parent chain and resolves the app's freedesktop icon; when nothing detectable is found (tmux, nohup), a generic code glyph is shown instead.
 
 ### Bar behavior
 

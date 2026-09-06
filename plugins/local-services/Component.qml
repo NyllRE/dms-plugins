@@ -27,6 +27,9 @@ PluginComponent {
     property var faviconMeta: ({})       // port -> {path, source, fetchedAt, serverKey} (only on success)
     property var faviconFailures: ({})   // port -> last attempt timestamp (in-memory, not persisted)
     property var faviconQueue: []        // bounded FIFO of ports awaiting fetch
+    property var devOriginMeta: ({})     // port -> {path, fetchedAt, serverKey} terminal/editor logo of a DEV server
+    property var devOriginFailures: ({}) // port -> last attempt timestamp (in-memory, not persisted)
+    property var devOriginQueue: []      // bounded FIFO of ports awaiting origin detection
     property string lastError: ""
     property real lastScanAt: 0
 
@@ -48,6 +51,11 @@ PluginComponent {
             : null
         if (meta && typeof meta === "object")
             faviconMeta = meta
+        const origins = pluginService.loadPluginState
+            ? pluginService.loadPluginState(pluginId, "devOriginMeta")
+            : null
+        if (origins && typeof origins === "object")
+            devOriginMeta = origins
     }
 
     Timer {
@@ -81,6 +89,7 @@ PluginComponent {
                 root.lastScanAt = Date.now()
                 root.persistSnapshot()
                 root.requestFavicons()
+                root.requestDevOrigins()
             }
             discoveryProc.buffer = ""
         }
@@ -282,6 +291,7 @@ PluginComponent {
             "services": services
         })
         pluginService.savePluginState(pluginId, "faviconMeta", faviconMeta)
+        pluginService.savePluginState(pluginId, "devOriginMeta", devOriginMeta)
     }
 
     function setExactWatches(list) {
@@ -441,6 +451,90 @@ PluginComponent {
         return (meta && meta.path) ? meta.path : ""
     }
 
+    // ---- Dev-origin logos: terminal/editor that launched a DEV server ----
+
+    readonly property int devOriginRetryMs: 60000
+    readonly property string devOriginScript: "scripts/dev-origin.sh"
+
+    function requestDevOrigins() {
+        visibleServices().forEach(function(svc) {
+            if (svc.classification !== "DEV")
+                return
+            const key = String(svc.port)
+            const cached = devOriginMeta[key]
+            if (cached && cached.serverKey === serverKeyFor(svc))
+                return
+            const lastTry = devOriginFailures[key] ?? 0
+            if (Date.now() - lastTry < devOriginRetryMs)
+                return
+            const pid = parseInt(svc.pid)
+            if (!isFinite(pid) || pid <= 0)
+                return
+            if (devOriginQueue.indexOf(pid) < 0 && pid !== devOriginProc.targetPid)
+                devOriginQueue.push(pid)
+        })
+        if (devOriginQueue.length > 16)
+            devOriginQueue = devOriginQueue.slice(0, 16)
+        pumpDevOriginQueue()
+    }
+
+    function pumpDevOriginQueue() {
+        if (devOriginProc.running || devOriginQueue.length === 0)
+            return
+        const pid = devOriginQueue.shift()
+        // Remember which port this attempt belongs to; the script only gets
+        // the pid, so the mapping is kept on the process object.
+        const svc = visibleServices().find(function(s) { return parseInt(s.pid) === pid })
+        if (!svc) {
+            pumpDevOriginQueue()
+            return
+        }
+        devOriginProc.port = svc.port
+        devOriginProc.targetPid = pid
+        devOriginProc.serverKey = serverKeyFor(svc)
+        devOriginProc.command = ["bash", pluginDir + "/" + devOriginScript, String(pid)]
+        devOriginProc.running = true
+    }
+
+    Process {
+        id: devOriginProc
+
+        property int port: 0
+        property int targetPid: 0
+        property string serverKey: ""
+
+        stdout: SplitParser {
+            onRead: data => devOriginProc.buffer += data
+        }
+
+        property string buffer: ""
+
+        onExited: (code, status) => {
+            // Release the in-flight marker BEFORE pumping, same fix as the
+            // favicon pipeline: without it a port can never be retried.
+            const finishedPort = port
+            const out = buffer
+            buffer = ""
+            port = 0
+            targetPid = 0
+            if (code === 0 && out.trim() !== "") {
+                const iconPath = out.trim().split("\n")[0]
+                const meta = Object.assign({}, root.devOriginMeta)
+                meta[String(finishedPort)] = { "path": iconPath, "fetchedAt": Date.now(), "serverKey": serverKey }
+                root.devOriginMeta = meta
+                root.persistSnapshot()
+            } else {
+                devOriginFailures[String(finishedPort)] = Date.now()
+            }
+            root.pumpDevOriginQueue()
+        }
+    }
+
+    function devOriginPathFor(port) {
+        const meta = devOriginMeta[String(port)]
+        return (meta && meta.path) ? meta.path : ""
+    }
+
     Process {
         id: faviconProc
 
@@ -449,9 +543,15 @@ PluginComponent {
         property string serverKey: ""
 
         onExited: (code, status) => {
+            // Release the in-flight marker BEFORE pumping the queue, so the
+            // same port can be re-enqueued after its retry backoff expires.
+            // Without this reset, port === faviconProc.port stays true forever
+            // and a failed fetch never retries.
+            const finishedPort = port
+            port = 0
             if (code === 0 && outPath !== "") {
                 const meta = Object.assign({}, root.faviconMeta)
-                meta[String(port)] = { "path": outPath, "source": "http://127.0.0.1:" + port, "fetchedAt": Date.now(), "serverKey": serverKey }
+                meta[String(finishedPort)] = { "path": outPath, "source": "http://127.0.0.1:" + finishedPort, "fetchedAt": Date.now(), "serverKey": serverKey }
                 root.faviconMeta = meta
                 root.persistSnapshot()
             } else {
@@ -486,22 +586,24 @@ PluginComponent {
     }
 
     horizontalBarPill: Component {
-        Rectangle {
+        // Transparent content: BasePill (provided by DMS) already draws the
+        // widget background, hover highlight, and handles clicks/popout.
+        // A second opaque Rectangle here would double up and render as a
+        // stadium-shaped pill inside the bar's own surface in frame mode.
+        Item {
             readonly property var items: root.barItems
-            readonly property bool hovered: mouseArea.containsMouse
 
-            radius: Theme.cornerRadius
-            color: hovered ? Theme.primaryHover : Theme.surface
-            implicitWidth: itemsRow.implicitWidth + Theme.spacingM * 2
+            // Fully dynamic width: collapse to zero when nothing to show,
+            // grow/shrink with the item count, animated so discovery changes
+            // don't snap.
+            implicitWidth: items.length === 0 ? 0 : itemsRow.implicitWidth + Theme.spacingM * 2
             implicitHeight: root.widgetThickness
 
-            MouseArea {
-                id: mouseArea
-
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.triggerPopout()
+            Behavior on implicitWidth {
+                NumberAnimation {
+                    duration: Theme.shortDuration
+                    easing.type: Theme.standardEasing
+                }
             }
 
             Row {
@@ -570,22 +672,18 @@ PluginComponent {
     }
 
     verticalBarPill: Component {
-        Rectangle {
+        // Transparent content; BasePill owns background, hover, and clicks.
+        Item {
             readonly property var items: root.barItems
-            readonly property bool hovered: mouseAreaV.containsMouse
 
-            radius: Theme.cornerRadius
-            color: hovered ? Theme.primaryHover : Theme.surface
             implicitWidth: root.widgetThickness
-            implicitHeight: itemsCol.implicitHeight + Theme.spacingM * 2
+            implicitHeight: items.length === 0 ? 0 : itemsCol.implicitHeight + Theme.spacingM * 2
 
-            MouseArea {
-                id: mouseAreaV
-
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.triggerPopout()
+            Behavior on implicitHeight {
+                NumberAnimation {
+                    duration: Theme.shortDuration
+                    easing.type: Theme.standardEasing
+                }
             }
 
             Column {
@@ -773,8 +871,10 @@ PluginComponent {
                                 }
                             }
 
-                            // Classification chip: readable on-surface text with a
-                            // class-colored border instead of dark-on-dark fills.
+                            // Classification indicator: DEV renders as the logo of
+                            // the terminal/editor that launched the server (generic
+                            // code glyph when undetectable, e.g. inside tmux);
+                            // PREVIEW/SERVICE keep the readable text chip.
                             Rectangle {
                                 id: classChip
 
@@ -782,17 +882,43 @@ PluginComponent {
                                 anchors.right: pinButton.left
                                 anchors.rightMargin: Theme.spacingS
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: classChipText.implicitWidth + Theme.spacingS * 2
-                                height: pinButton.height * 0.7
+                                readonly property bool isDev: modelData.classification === "DEV"
+                                readonly property string originPath: isDev ? root.devOriginPathFor(modelData.port) : ""
+                                // DEV badges get their own generous size so app
+                                // logos keep their detail; text chips stay compact.
+                                width: isDev ? height : classChipText.implicitWidth + Theme.spacingS * 2
+                                height: isDev ? 42 : pinButton.height * 0.7
                                 radius: height / 2
                                 color: "transparent"
+                                // No ring when a real app logo fills the badge;
+                                // keep the border only for the generic fallback.
                                 border.color: root.classColor(modelData.classification)
-                                border.width: 1
+                                border.width: (isDev && originPath !== "") ? 0 : 1
+
+                                Image {
+                                    visible: parent.isDev && parent.originPath !== ""
+                                    anchors.centerIn: parent
+                                    width: parent.height * 0.9
+                                    height: parent.height * 0.9
+                                    source: parent.originPath !== "" ? "file://" + parent.originPath : ""
+                                    fillMode: Image.PreserveAspectFit
+                                    smooth: true
+                                    asynchronous: true
+                                }
+
+                                DankIcon {
+                                    visible: parent.isDev && parent.originPath === ""
+                                    anchors.centerIn: parent
+                                    name: "code"
+                                    size: parent.height * 0.65
+                                    color: root.classColor("DEV")
+                                }
 
                                 StyledText {
                                     id: classChipText
 
                                     anchors.centerIn: parent
+                                    visible: !parent.isDev
                                     text: modelData.classification
                                     font.pixelSize: Theme.fontSizeSmall
                                     color: root.classColor(modelData.classification)
@@ -800,14 +926,40 @@ PluginComponent {
                             }
 
                             // Pinning is never gated by classification.
-                            DankButton {
+                            // Icon-only toggle using one reliable glyph:
+                            // outline pin when unpinned, filled primary-accent
+                            // pin when pinned. Custom instead of DankButton
+                            // because DankButton exposes neither fill nor a
+                            // compact width.
+                            Rectangle {
                                 id: pinButton
+
+                                readonly property bool pinned: root.isExactWatched(modelData.port)
+                                readonly property bool hovered: pinMouse.containsMouse
 
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                iconName: root.isExactWatched(modelData.port) ? "push_pin" : "keep"
-                                text: root.isExactWatched(modelData.port) ? "Unpin" : "Pin"
-                                onClicked: root.toggleExactWatch(modelData.port)
+                                width: 30
+                                height: 30
+                                radius: Theme.cornerRadius
+                                color: hovered ? Theme.primaryHover : "transparent"
+
+                                DankIcon {
+                                    anchors.centerIn: parent
+                                    name: "push_pin"
+                                    size: Theme.iconSizeSmall
+                                    filled: parent.pinned
+                                    color: parent.pinned ? Theme.primary : Theme.surfaceText
+                                }
+
+                                MouseArea {
+                                    id: pinMouse
+
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.toggleExactWatch(modelData.port)
+                                }
                             }
                         }
 
