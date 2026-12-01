@@ -6,6 +6,7 @@ import qs.Common
 import qs.Services
 import qs.Widgets
 import qs.Modules.Plugins
+import qs.DCommon.Widgets
 
 PluginComponent {
     id: root
@@ -642,7 +643,7 @@ PluginComponent {
                             asynchronous: true
                         }
 
-                        DankIcon {
+                        DIcon {
                             visible: faviconPath === ""
                             anchors.centerIn: parent
                             name: {
@@ -657,7 +658,7 @@ PluginComponent {
                         }
 
                         // Dimmed sleep state for offline exact watches.
-                        DankIcon {
+                        DIcon {
                             visible: !active
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
@@ -722,7 +723,7 @@ PluginComponent {
                             asynchronous: true
                         }
 
-                        DankIcon {
+                        DIcon {
                             visible: faviconPath === ""
                             anchors.centerIn: parent
                             name: modelData.icon || (modelData.range ? "filter_alt" : "lan")
@@ -823,7 +824,7 @@ PluginComponent {
                                         asynchronous: true
                                     }
 
-                                    DankIcon {
+                                    DIcon {
                                         readonly property string favPath:
                                             root.faviconPathFor(modelData.port)
 
@@ -906,7 +907,7 @@ PluginComponent {
                                     asynchronous: true
                                 }
 
-                                DankIcon {
+                                DIcon {
                                     visible: parent.isDev && parent.originPath === ""
                                     anchors.centerIn: parent
                                     name: "code"
@@ -928,8 +929,8 @@ PluginComponent {
                             // Pinning is never gated by classification.
                             // Icon-only toggle using one reliable glyph:
                             // outline pin when unpinned, filled primary-accent
-                            // pin when pinned. Custom instead of DankButton
-                            // because DankButton exposes neither fill nor a
+                            // pin when pinned. Custom instead of DButton
+                            // because DButton exposes neither fill nor a
                             // compact width.
                             Rectangle {
                                 id: pinButton
@@ -944,7 +945,7 @@ PluginComponent {
                                 radius: Theme.cornerRadius
                                 color: hovered ? Theme.primaryHover : "transparent"
 
-                                DankIcon {
+                                DIcon {
                                     anchors.centerIn: parent
                                     name: "push_pin"
                                     size: Theme.iconSizeSmall
@@ -1035,14 +1036,14 @@ PluginComponent {
                         Row {
                             spacing: Theme.spacingXS
 
-                            DankTextField {
+                            DTextField {
                                 id: watchInput
 
                                 width: 180
                                 placeholderText: "3000 or 3000-3099"
                             }
 
-                            DankButton {
+                            DButton {
                                 text: "Watch"
                                 onClicked: {
                                     const t = watchInput.text.trim()
@@ -1066,7 +1067,7 @@ PluginComponent {
                             Repeater {
                                 model: root.settingsExactWatches.concat(root.settingsRangeWatches.map(function(r) { return r.lo + "-" + r.hi }))
 
-                                delegate: DankButton {
+                                delegate: DButton {
                                     required property var modelData
 
                                     text: "✕ " + modelData

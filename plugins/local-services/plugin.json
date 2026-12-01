@@ -8,7 +8,7 @@
     "component": "./Component.qml",
     "settings": "./Settings.qml",
     "icon": "lan",
-    "requires_dms": ">=1.5.0",
+    "requires_dms": ">=2.0.0",
     "capabilities": ["dankbar-widget"],
     "dependencies": ["iproute2"],
     "permissions": [
